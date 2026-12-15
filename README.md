@@ -52,7 +52,7 @@ tailnet is the transport security, and the keys are the authorization.
 |---|---|---|
 | `GOFER_BIND` | `127.0.0.1` | comma list of addresses to listen on |
 | `GOFER_PORT` | `8378` | |
-| `GOFER_HOME` | `~/.config/gofer` | `keys.json` (digests only, mode 600), `local.key` (the CLI's own key), and the profile |
+| `GOFER_HOME` | `~/.config/gofer` | `keys.json` (digests only, mode 600), `logins.json` (mode 600), `local.key` (the CLI's own key), and the profile |
 | `GOFER_PROFILE` | `$GOFER_HOME/profile` | Chrome's user data directory: the cookies, the logins |
 | `GOFER_CHROME` | `~/Applications` or `/Applications` Google Chrome | the browser to drive; unset and absent, Playwright's Chromium |
 | `GOFER_HEADLESS` | unset | `1` to run without a window (tests; not for Amazon) |
@@ -104,6 +104,34 @@ curl -X PATCH -H "Authorization: Bearer $(cat ~/.config/gofer/admin.token)" \
      -d '{"domains":["amazon.com","ynab.com"]}' \
      http://127.0.0.1:8378/v1/keys/hob
 ```
+
+## Logins
+
+The profile's worth is the sites it is logged into, and a login expires
+without telling anyone. Register each one with a page only a signed-in
+visitor sees and words on it that say so, and gofer can say whether it
+still is:
+
+```sh
+bin/gofer open nytimes.com         # sign in in the window first, then look at the account page
+bin/gofer login add nytimes https://www.nytimes.com/account --signed-in "Log out"
+bin/gofer login check              # load each page now: signed_in or signed_out, and what changed
+bin/gofer login list               # as last checked
+bin/gofer login remove nytimes
+```
+
+A page that redirects to a login path (`/login`, `/signin`, `/auth`,
+`/sso`, or `--signed-out-path`) is signed out, whatever it says; so is one
+without any of the `--signed-in` words. Pick them by looking at the page
+signed in, and make sure they are not there signed out: an account page
+can be titled "My Account" either way, and a footer can say "Log out of
+all devices" to anyone. Your own name in the header is the safest.
+The list is `$GOFER_HOME/logins.json` (mode 600), reread on change.
+
+gofer judges; it does not tell anyone. Whoever calls `POST
+/v1/logins/check` does: hob checks twice a day and sends a push and a
+todo when a login is newly signed out (hob's BROWSE.md, "Logins"). To log
+back in, `bin/gofer open nytimes.com` and sign in in the window.
 
 ## How it works
 

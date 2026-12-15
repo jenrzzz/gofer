@@ -90,6 +90,42 @@ a link in a new tab has that tab folded back into the session: the session's
 tab goes where the new one was going, if it was allowed to. There is no
 action that opens a second tab, uploads a file, or runs script.
 
+## Logins
+
+The profile is logged into some sites by hand. A **login** is one of
+them, registered on the Mac (`bin/gofer login add`): a page only a
+signed-in visitor sees properly, usually an account page, and words on it
+that say so. A check loads that page in the profile, in a tab of gofer's
+own (not one of your sessions), and judges it:
+
+| status | when |
+|---|---|
+| `signed_in` | one of the login's signed-in words is on the page |
+| `signed_out` | the page sent the tab to a login path (`/login`, `/signin`, `/auth`, `/sso`, or the login's own), or none of the words were there |
+| `null` | never checked |
+
+A page that will not load is not a judgement: `error` says why and
+`status` stays what it was. A key sees only the logins whose page its
+domains reach, and never the signed-in words.
+
+```
+GET  /v1/logins                       → { logins: [<login>] }   as last checked; nothing is loaded
+POST /v1/logins/check { names? }      → { logins: [<login> + changed] }   load each page now, one after another
+```
+
+```
+{ "name": "nytimes", "url": "https://www.nytimes.com/account",
+  "status": "signed_out", "since": "2026-12-15T12:20:04Z", "previous": "signed_in",
+  "checked_at": "2026-12-15T12:20:04Z", "detail": "the page sent us to /auth/enter-email",
+  "error": null,
+  "changed": true }                   on a check: this check moved the status
+```
+
+`since` is when the status last changed and `previous` what it was
+before, so a caller that alerts on `changed` hears of each change once,
+whoever ran the check. `names` narrows a check; a name the key cannot see
+is `404`, as if it did not exist.
+
 ## Key management (admin)
 
 ```

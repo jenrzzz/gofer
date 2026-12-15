@@ -4,6 +4,10 @@
 //   --domains LIST                     comma list the key may browse (default: anywhere)
 //   --block LIST                       comma list of URL path prefixes it may never reach, e.g. /checkout,/buy
 // gofer key list | revoke NAME
+// gofer login add NAME URL --signed-in TEXT[,TEXT]   a site this profile is logged into: a page only a
+//   --signed-out-path LIST                             signed-in visitor sees, and words on it that say so
+// gofer login list | remove NAME
+// gofer login check [NAME...]        load each login's page now: still signed in?
 // gofer check                        is the server up, and what Chrome is it driving?
 // gofer open URL                     open a session in the window, to log into a site by hand
 // gofer sessions                     what is open right now
@@ -16,6 +20,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Keys, KeyError } from "../lib/keys.js";
+import { LoginError, Logins } from "../lib/logins.js";
 import { serve, settings } from "../lib/gofer.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,6 +28,7 @@ const LABEL = "place.amber.gofer";
 const PLIST = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
 const config = settings();
 const keys = new Keys(config.keysPath);
+const logins = new Logins(config.loginsPath);
 
 function usage() {
   const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
@@ -119,6 +125,49 @@ async function sessions() {
   const { sessions } = await call("GET", "/v1/sessions");
   if (sessions.length === 0) console.log("no sessions open for the local key");
   for (const session of sessions) console.log(`${session.id}  ${session.steps} steps  until ${session.expires_at}  ${session.url}`);
+}
+
+function loginAdd(argv) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, options: { "signed-in": { type: "string" }, "signed-out-path": { type: "string" } }, allowPositionals: true });
+  } catch (error) {
+    abort(error.message);
+  }
+  let [name, url] = parsed.positionals;
+  if (!name || !url) abort('gofer login add needs a name and a URL: gofer login add nytimes https://myaccount.nytimes.com/ --signed-in "Log out"');
+  if (!/^https?:\/\//.test(url)) url = `https://${url}`;
+  const list = (value) => (value ? value.split(",").map((item) => item.trim()).filter(Boolean) : []);
+  try {
+    logins.add(name, { url, signed_in: list(parsed.values["signed-in"]), signed_out_paths: list(parsed.values["signed-out-path"]) });
+  } catch (error) {
+    if (error instanceof LoginError) abort(error.message);
+    throw error;
+  }
+  console.log(`login ${name}: ${url}`);
+  console.log(`check it now: bin/gofer login check ${name}`);
+}
+
+function loginLine(login) {
+  const status = login.status ?? "never checked";
+  const since = login.since ? ` since ${login.since}` : "";
+  const error = login.error ? `  (last check failed: ${login.error})` : "";
+  return `${login.name.padEnd(20)} ${status.padEnd(14)}${since}  ${login.url}${error}`;
+}
+
+function loginList() {
+  const rows = logins.all();
+  if (rows.length === 0) console.log('no logins yet: bin/gofer login add nytimes https://myaccount.nytimes.com/ --signed-in "Log out"');
+  for (const row of rows) {
+    const state = row.state ?? {};
+    console.log(loginLine({ name: row.name, url: row.url, ...state }));
+  }
+}
+
+async function loginCheck(names) {
+  const { logins: results } = await call("POST", "/v1/logins/check", names.length ? { names } : {});
+  if (results.length === 0) console.log("no logins to check (bin/gofer login add ...)");
+  for (const result of results) console.log(`${loginLine(result)}${result.changed ? "  ← changed" : ""}${result.detail && result.status === "signed_out" ? `\n${"".padEnd(21)}${result.detail}` : ""}`);
 }
 
 // A LaunchAgent, in the login session, so the Chrome window is a real one
@@ -223,6 +272,33 @@ switch (command) {
         }
         break;
       }
+      default:
+        usage();
+    }
+    break;
+  case "login":
+    switch (rest.shift()) {
+      case "add":
+        loginAdd(rest);
+        break;
+      case "list":
+        loginList();
+        break;
+      case "remove": {
+        const name = rest.shift();
+        if (!name) abort("gofer login remove needs a name");
+        try {
+          logins.remove(name);
+          console.log(`removed ${name}`);
+        } catch (error) {
+          if (error instanceof LoginError) abort(error.message);
+          throw error;
+        }
+        break;
+      }
+      case "check":
+        await loginCheck(rest);
+        break;
       default:
         usage();
     }

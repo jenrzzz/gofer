@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { App, Audit, Browser, Keys } from "../lib/gofer.js";
+import { App, Audit, Browser, Keys, Logins } from "../lib/gofer.js";
 
 const PAGES = {
   "/": `<html><head><title>Shop</title></head><body>
@@ -23,15 +23,25 @@ const PAGES = {
     <a href="/">Home</a></body></html>`,
   "/search": `<html><head><title>Results</title></head><body><h1>Results</h1><p id="q"></p>
     <script>document.getElementById("q").textContent = "you searched for " + new URLSearchParams(location.search).get("q")</script></body></html>`,
-  "/checkout": `<html><head><title>Checkout</title></head><body><h1>Buy now</h1></body></html>`
+  "/checkout": `<html><head><title>Checkout</title></head><body><h1>Buy now</h1></body></html>`,
+  "/account": `<html><head><title>Your account</title></head><body><h1>Your account</h1><p>Signed in as Alex · <a href="/">Log out</a></p></body></html>`,
+  "/late": `<html><head><title>Your account</title></head><body><p>Loading your account…</p>
+    <script>setTimeout(() => { location.href = "/login?next=/late" }, 1500)</script></body></html>`,
+  "/login": `<html><head><title>Sign in</title></head><body><h1>Sign in</h1><form><input name="email"></form></body></html>`
 };
+// Where the fixture sends a visitor who is not signed in.
+const REDIRECTS = { "/members": "/login?next=/members" };
 
-let site, port, browser, app, server, base, keys, token, home;
+let site, port, browser, app, server, base, keys, token, home, logins;
 
 before(async () => {
   home = mkdtempSync(join(tmpdir(), "gofer-test-"));
   site = createServer((request, response) => {
     const path = new URL(request.url, "http://x").pathname;
+    if (REDIRECTS[path]) {
+      response.writeHead(302, { location: REDIRECTS[path] });
+      return response.end();
+    }
     const html = PAGES[path];
     if (!html) {
       response.writeHead(404);
@@ -53,7 +63,8 @@ before(async () => {
   browser = new Browser({ profile: join(home, "profile"), headless: true, audit: new Audit(join(home, "audit.jsonl")), maxSessions: 2, ttl: 60 });
   keys = new Keys(join(home, "keys.json"));
   token = keys.add("hob", { domains: ["shop.test"], blocked_paths: ["/checkout"] });
-  app = new App({ browser, keys, docs: join(home, "missing.md") });
+  logins = new Logins(join(home, "logins.json"));
+  app = new App({ browser, keys, logins, audit: browser.audit, docs: join(home, "missing.md") });
   server = app.server();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -228,4 +239,43 @@ test("the session cap holds", async () => {
   assert.equal(c.status, 429);
   await call("DELETE", `/v1/sessions/${a.body.id}`);
   await call("DELETE", `/v1/sessions/${b.body.id}`);
+});
+
+test("login checks judge each page in the profile, remember changes, and stay inside the key", async () => {
+  const at = (path, host = "shop.test") => `http://${host}:${port}${path}`;
+  logins.add("shop", { url: at("/account"), signed_in: ["signed in as alex"] });
+  logins.add("members", { url: at("/members"), signed_in: ["Signed in as"] });
+  logins.add("wrong-words", { url: at("/account"), signed_in: ["Welcome back, Sam"] });
+  logins.add("late", { url: at("/late"), signed_in: ["Loading your account"] }); // a script sends it to sign in after load
+  logins.add("elsewhere", { url: at("/account", "elsewhere.test"), signed_in: ["Signed in as"] });
+
+  const tabsBefore = browser.context?.pages().length ?? 0;
+  const listed = await call("GET", "/v1/logins");
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.body.logins.map((login) => login.name), ["shop", "members", "wrong-words", "late"]); // not elsewhere: outside the key
+  assert.equal(listed.body.logins[0].status, null);
+  assert.equal(JSON.stringify(listed.body).includes("signed in as alex"), false); // the words stay in the file
+
+  const first = await call("POST", "/v1/logins/check", {});
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const byName = Object.fromEntries(first.body.logins.map((login) => [login.name, login]));
+  assert.equal(byName.shop.status, "signed_in");
+  assert.equal(byName.members.status, "signed_out");
+  assert.match(byName.members.detail, /\/login/);
+  assert.equal(byName["wrong-words"].status, "signed_out");
+  assert.equal(byName.late.status, "signed_out");
+  assert.match(byName.late.detail, /\/login/);
+  assert.ok(first.body.logins.every((login) => login.changed && login.previous === null));
+
+  const again = await call("POST", "/v1/logins/check", { names: ["shop"] });
+  assert.deepEqual(again.body.logins.map((login) => [login.name, login.status, login.changed]), [["shop", "signed_in", false]]);
+  assert.equal(again.body.logins[0].since, byName.shop.since);
+
+  assert.equal((await call("POST", "/v1/logins/check", { names: ["elsewhere"] })).status, 404); // cannot even ask
+  assert.equal((await call("POST", "/v1/logins/check", { names: "shop" })).status, 400);
+
+  // No tab is left behind, and no session was opened for it.
+  assert.equal(browser.context.pages().length, tabsBefore);
+  assert.equal((await call("GET", "/v1/sessions")).body.sessions.length, 0);
+  for (const name of ["shop", "members", "wrong-words", "late", "elsewhere"]) logins.remove(name);
 });
