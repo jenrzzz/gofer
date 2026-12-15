@@ -170,13 +170,22 @@ async function loginCheck(names) {
   for (const result of results) console.log(`${loginLine(result)}${result.changed ? "  ← changed" : ""}${result.detail && result.status === "signed_out" ? `\n${"".padEnd(21)}${result.detail}` : ""}`);
 }
 
+function installedBind() {
+  if (!existsSync(PLIST)) return null;
+  const read = spawnSync("plutil", ["-extract", "EnvironmentVariables.GOFER_BIND", "raw", "-o", "-", PLIST], { encoding: "utf8" });
+  return read.status === 0 ? read.stdout.trim() || null : null;
+}
+
 // A LaunchAgent, in the login session, so the Chrome window is a real one
 // on this Mac's screen: a person can log in there, or solve a captcha.
 function install(argv) {
   const node = process.execPath;
   const logs = join(homedir(), "Library/Logs/gofer");
+  // GOFER_BIND from the environment, or else what the agent already has, so
+  // a reinstall does not quietly take the server off the tailnet.
+  const bind = process.env.GOFER_BIND ?? installedBind() ?? config.bind;
   const environment = {
-    GOFER_BIND: config.bind,
+    GOFER_BIND: bind,
     GOFER_PORT: String(config.port),
     GOFER_HOME: config.home,
     LANG: "en_US.UTF-8",
@@ -229,7 +238,7 @@ ${Object.entries(environment).map(([name, value]) => `    <key>${name}</key><str
     loaded = spawnSync("launchctl", ["bootstrap", domain, PLIST], { stdio: "ignore" }).status === 0;
   }
   if (!loaded) abort(`launchctl could not load ${PLIST}; gofer is NOT running (launchctl bootstrap ${domain} ${PLIST})`);
-  console.log(`gofer is running on ${config.bind} port ${config.port} and will start at login.`);
+  console.log(`gofer is running on ${bind} port ${config.port} and will start at login.`);
   console.log(`logs: ${logs}/server.log · what was done: ${config.auditPath}`);
   console.log(`Chrome: ${config.executable ?? "Playwright's Chromium"}; profile: ${config.profile}`);
   console.log(adminToken ? "PATCH /v1/keys: on (GOFER_ADMIN_TOKEN)" : `PATCH /v1/keys: off (no GOFER_ADMIN_TOKEN, no ${adminTokenPath})`);

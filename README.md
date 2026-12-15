@@ -50,7 +50,7 @@ tailnet is the transport security, and the keys are the authorization.
 
 | env | default | |
 |---|---|---|
-| `GOFER_BIND` | `127.0.0.1` | comma list of addresses to listen on |
+| `GOFER_BIND` | `127.0.0.1` | comma list of addresses to listen on; `install` keeps the agent's current value unless this is set |
 | `GOFER_PORT` | `8378` | |
 | `GOFER_HOME` | `~/.config/gofer` | `keys.json` (digests only, mode 600), `logins.json` (mode 600), `local.key` (the CLI's own key), and the profile |
 | `GOFER_PROFILE` | `$GOFER_HOME/profile` | Chrome's user data directory: the cookies, the logins |
